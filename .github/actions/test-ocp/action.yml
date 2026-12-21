@@ -88,7 +88,8 @@ runs:
 
         uv pip list
 
-        uv run python -c "import OCP; print('Success: OCP', OCP.__version__)"
+        # __notice__: OCCT attribution (OCP#234); BRepGraph.Detail: nested submodule import
+        uv run python -c "import OCP, OCP.BRepGraph.Detail; assert OCP.__version__ == '${{ env.OCP }}', OCP.__version__; assert 'OPEN CASCADE SAS' in OCP.__notice__; print('Success: OCP', OCP.__version__)"
 
     # - - -
 
@@ -179,7 +180,14 @@ runs:
         bash "$GITHUB_WORKSPACE/.github/scripts/retry.sh" -- git clone https://github.com/cadquery/cadquery.git
         cd cadquery
 
+        # cadquery pins an exact cadquery-ocp release. Repoint it at the wheel under test,
+        # otherwise uv silently replaces that wheel with the pinned one from PyPI. The grep
+        # makes an upstream change to the pin fail loudly instead of letting sed no-op.
+        grep -q '"cadquery-ocp==[^"]*"' setup.py
+        sed -i.bak 's/"cadquery-ocp==[^"]*"/"cadquery-ocp==${{ env.WHEEL }}"/' setup.py
+
         uv pip install .
+        uv run --no-sync python -c "import OCP; assert OCP.__version__ == '${{ env.OCP }}', f'testing the wrong OCP: {OCP.__version__}'"
 
         # 7.9. COMPATIBILITY ISSUE
         # 8.0 try without

@@ -4,7 +4,7 @@ channels:
 dependencies:
   - python=3.13
   - setuptools>=81
-  - pybind11=2.13.*
+  - pybind11=3.1.*
   - cmake >3.24
   - ninja
   - tbb-devel

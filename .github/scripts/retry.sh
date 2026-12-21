@@ -1,10 +1,7 @@
 #!/usr/bin/env bash
 # Retry a command with exponential backoff.
 #
-# Intended for the flaky network operations in CI (git clone, dnf install,
-# curl downloads, micromamba/pip fetches) that have intermittently sunk whole
-# matrix cells with transient errors - git "early EOF / fetch-pack" timeouts,
-# dnf mirror hiccups, and GitHub "HTTP 503 Backend.max_conn reached".
+# For flaky network operations in CI (git clone, dnf install, curl, pip).
 #
 # Usage:
 #   retry.sh [-n MAX] [-d BASE_DELAY] -- CMD [ARGS...]

@@ -70,7 +70,6 @@ runs:
         # Retry wrapper for flaky network ops (dnf mirror / GitHub hiccups).
         RETRY="bash $GITHUB_WORKSPACE/.github/scripts/retry.sh --"
         $RETRY dnf install -y -q epel-release || true
-        # Not silenced (-q keeps it quiet on success) so a real failure is diagnosable.
         $RETRY dnf install -y -q \
           mesa-libGL-devel mesa-libEGL-devel mesa-libGLU-devel freeglut-devel libXcursor-devel \
           libX11-devel libXi-devel libXmu-devel \
@@ -117,7 +116,7 @@ runs:
         set -e
         echo "uv: $(command -v uv) $(uv --version)"
         uv pip install -q \
-          pip "pybind11==2.13.*" cmake ninja pybind11-stubgen setuptools wheel
+          pip "pybind11==${{ env.PYBIND11 }}.*" cmake ninja pybind11-stubgen setuptools wheel
         python -V
 
     # micromamba is default Python env for Windows and MacOS
@@ -172,7 +171,6 @@ runs:
         set -u
         set -o pipefail
 
-        # Retry the clone: it has timed out mid-fetch ("early EOF / fetch-pack").
         RETRY="bash $GITHUB_WORKSPACE/.github/scripts/retry.sh --"
         $RETRY git clone https://github.com/Open-Cascade-SAS/OCCT.git
         cd OCCT

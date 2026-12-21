@@ -50,7 +50,6 @@ runs:
         # Retry wrapper for flaky network ops (dnf mirror / GitHub hiccups).
         RETRY="bash $GITHUB_WORKSPACE/.github/scripts/retry.sh --"
         $RETRY dnf install -y -q epel-release || true
-        # Not silenced (-q keeps it quiet on success) so a real failure is diagnosable.
         $RETRY dnf install -y -q \
           mesa-libGL-devel mesa-libEGL-devel mesa-libGLU-devel freeglut-devel libXcursor-devel \
           libX11-devel libXi-devel libXmu-devel \
@@ -128,7 +127,7 @@ runs:
         set -e
         echo "uv: $(command -v uv) $(uv --version)"
         uv pip install -q \
-          pip "pybind11==2.13.*" cmake ninja pybind11-stubgen setuptools wheel auditwheel patchelf
+          pip "pybind11==${{ env.PYBIND11 }}.*" cmake ninja pybind11-stubgen setuptools wheel auditwheel patchelf
         python -V
 
     # micromamba is default Python env for Windows and MacOS for accessing fontconfig, freetype, freeimage
@@ -302,15 +301,10 @@ runs:
           done
         fi
 
-        # OCP's pybind11 translation units are memory-hungry: -j<all cpus> was
-        # OOM-killed (exit 137) on all four 4-vCPU Linux runners at ~97% of the
-        # build. -j(cpus-1) cleared x86_64 but aarch64 still OOMed, so leave it
-        # one core more headroom.
+        # BRepGraph.cpp peaks at ~5 GB, so leave two cores free to fit in the
+        # runners' 16 GB.
         MEM_GB=$(awk '/MemTotal/{printf "%d", $2/1048576}' /proc/meminfo 2>/dev/null || echo "?")
-        JOBS=$(( ${{ steps.cpu-count.outputs.cpu_count }} - 1 ))
-        if [ "$(uname -m)" = "aarch64" ]; then
-          JOBS=$(( ${{ steps.cpu-count.outputs.cpu_count }} - 2 ))
-        fi
+        JOBS=$(( ${{ steps.cpu-count.outputs.cpu_count }} - 2 ))
         [ "$JOBS" -lt 1 ] && JOBS=1
         echo "=> ${{ steps.cpu-count.outputs.cpu_count }} CPUs, ${MEM_GB} GB RAM, $(uname -m): building OCP with -j $JOBS"
         ninja -C build -j $JOBS
@@ -452,8 +446,11 @@ runs:
 
         mkdir $PKG_NAME
         cd $PKG_NAME
-        # -fL so an HTTP error fails (and retries) instead of saving an error page as LICENSE.
-        bash "$GITHUB_WORKSPACE/.github/scripts/retry.sh" -- curl -fL -O https://raw.githubusercontent.com/CadQuery/OCP/refs/heads/master/LICENSE
+        # Apache-2.0 section 4: pass on OCP's LICENSE and NOTICE, from the release being built.
+        # -fL so an HTTP error fails (and retries) instead of saving an error page.
+        for f in LICENSE NOTICE; do
+          bash "$GITHUB_WORKSPACE/.github/scripts/retry.sh" -- curl -fL -O https://raw.githubusercontent.com/CadQuery/OCP/${{ env.OCP }}/$f
+        done
         cd ..
 
         if [[ "$RUNNER_OS" == "Windows" ]]; then
@@ -496,10 +493,7 @@ runs:
         cd work
         python -m wheel unpack ../dist/${PKG_NAME}*.whl
         cd ${PKG_NAME}*
-        # This step runs on every OS, so use a portable in-place edit: bare `sed -i`
-        # breaks on macOS's BSD sed (it reads the next arg as the backup suffix and
-        # then treats the WHEEL path as the script). Use -i.bak and delete the backup
-        # so no stray WHEEL.bak is packed back into the wheel.
+        # -i.bak works with both GNU and BSD sed; remove the backup so it isn't packed.
         sed -i.bak "s/Root-Is-Purelib: true/Root-Is-Purelib: false/" ${PKG_NAME}*/WHEEL
         rm -f ${PKG_NAME}*/WHEEL.bak
         cd ..
@@ -667,6 +661,7 @@ runs:
           --ocp-source-url "${{ env.SOURCE_URL }}/${{ env.OCP }}/" \
           --occt-patches "$OCCT_PATCHES" \
           --ocp-license "../${PKG_NAME}/LICENSE" \
+          --ocp-notice "../${PKG_NAME}/NOTICE" \
           --libtiff-srpm "${TIFF_SRPM:-}" \
           --rapidjson-rev "${RAPIDJSON_REV:-}" \
           --pybind11-version "$PYBIND11_VER" \
@@ -686,13 +681,14 @@ runs:
           "licenses/OpenCASCADE-OCCT/LICENSE_LGPL_21.txt" \
           "licenses/OpenCASCADE-OCCT/OCCT_LGPL_EXCEPTION.txt" \
           "${PKG_NAME}/LICENSE" \
+          "${PKG_NAME}/NOTICE" \
           "THIRD-PARTY-NOTICES.txt"; do
           if ! echo "$contents" | grep -q "$required"; then
             echo "ERROR: required license material '$required' missing from wheel (OCP#234 / issue #71)"
             exit 1
           fi
         done
-        echo "=> OCCT license texts + OCP LICENSE + third-party notices present"
+        echo "=> OCCT license texts + OCP LICENSE/NOTICE + third-party notices present"
 
 
     - name: Upload vtk cadquery_ocp wheel

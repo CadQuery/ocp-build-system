@@ -40,7 +40,8 @@ def traverse(module, p, depth=0):
             Path.mkdir(p / name, exist_ok=True)
             p2 = Path(p / name)
             with open(p2 / "__init__.py", "w") as f:
-                f.write(f"from ..{obj.__name__} import *\n")
+                # absolute, so that nested submodules (OCP.BRepGraph.Detail) resolve too
+                f.write(f"from OCP.{obj.__name__} import *\n")
 
             traverse(obj, p2, depth + 1)
 

@@ -8,6 +8,10 @@ owned by no RPM. For those, and for header-only / statically-incorporated code
 that never appears as a vendored shared library, the collector falls back to the
 canonical upstream license text vendored here.
 
+On macOS and Windows the texts come from the conda-forge package that owns each
+library. On every platform the collector fails the build if a component still has
+no license text after these fallbacks.
+
 Each file is the verbatim upstream license text, fetched from the authoritative
 upstream source:
 
@@ -20,7 +24,7 @@ upstream source:
 | `xz/`       | xz / liblzma                | `0BSD` / public domain                   | tukaani-project/xz `v5.2.4` `COPYING` |
 | `libgomp/`  | GCC OpenMP runtime (libgomp)| `GPL-3.0-or-later WITH GCC-exception-3.1`| gcc-mirror/gcc `gcc-14.2.0` `COPYING3` + `COPYING.RUNTIME` |
 | `rapidjson/`| RapidJSON (header-only)     | `MIT` (+ BSD/JSON for bundled bits)      | Tencent/rapidjson `24b5e7a` `license.txt` |
-| `pybind11/` | pybind11 (header-only)      | `BSD-3-Clause`                           | pybind/pybind11 `v2.13.6` `LICENSE` |
+| `pybind11/` | pybind11 (header-only)      | `BSD-3-Clause`                           | pybind/pybind11 `v3.1.0` `LICENSE` (unchanged since `v2.13.6`) |
 | `OpenCASCADE-OCCT/` | OCCT (bundled shared libs) | `LGPL-2.1-only WITH OCCT-exception-1.0` | Open-Cascade-SAS/OCCT `V8_0_1` `LICENSE_LGPL_21.txt` + `OCCT_LGPL_EXCEPTION.txt` |
 
 The text of a license is meant to be reproduced verbatim; these are the licenses'

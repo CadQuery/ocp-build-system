@@ -224,6 +224,10 @@ runs:
         python "$GITHUB_WORKSPACE/add_license_headers.py" \
           --root OCP-stubs --occt "${{ env.OCCT }}" --ext .pyi
 
+        # Apache-2.0 section 4(d): pass on the NOTICE of the OCP release being packaged
+        bash "$GITHUB_WORKSPACE/.github/scripts/retry.sh" -- \
+          curl -fL -o licenses/NOTICE https://raw.githubusercontent.com/CadQuery/OCP/${{ env.OCP }}/NOTICE
+
         uv build --wheel
 
         # Retag wheel with platform-specific tags
@@ -246,6 +250,7 @@ runs:
           for required in \
             "licenses/LICENSE_LGPL_21.txt" \
             "licenses/OCCT_LGPL_EXCEPTION.txt" \
+            "licenses/NOTICE" \
             "licenses/THIRD-PARTY-NOTICES.txt"; do
             if ! echo "$contents" | grep -q "$required"; then
               echo "ERROR: '$required' missing from stubs wheel $whl (OCP#234 finding 6)"

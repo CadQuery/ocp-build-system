@@ -18,6 +18,7 @@ license-files = [
   "licenses/LICENSE.apache.txt",
   "licenses/LICENSE_LGPL_21.txt",
   "licenses/OCCT_LGPL_EXCEPTION.txt",
+  "licenses/NOTICE",
   "THIRD-PARTY-NOTICES.txt",
 ]
 

@@ -1,6 +1,6 @@
 # Build System for OCP
 
-## OCP 8.0.1.1
+## OCP 8.0.1.2
 
 **NOTE:** For final wheels always use the official sources from the [OCP repository](https://github.com/cadquery/OCP). This can be achieved by setting the environment variable `PYWRAP` to `false`. Only use `true` if you know what you do!
 
@@ -10,13 +10,13 @@ The github action can be found in [.github/workflows/build-ocp.yml](.github/work
 
 ### Wheels
 
-The action creates three different types of delocated wheels for OCP 8.0.1.1:
+The action creates three different types of delocated wheels for OCP 8.0.1.2:
 
-1. `cadquery_ocp-8.0.1.1.0` which is build against pypi's VTK 9.6.2
-2. `cadquery_ocp_novtk-8.0.1.1.0` which comes without VTK support
-3. `cadquery_ocp_proxy-8.0.1.1.0`, a dependecy of 1. and 2.
+1. `cadquery_ocp-8.0.1.2.0` which is build against pypi's VTK 9.6.2
+2. `cadquery_ocp_novtk-8.0.1.2.0` which comes without VTK support
+3. `cadquery_ocp_proxy-8.0.1.2.0`, a dependecy of 1. and 2.
 
-The wheels `cadquery_ocp-8.0.1.1.0` and `cadquery_ocp_novtk-8.0.1.1.0` encapsulate the native OCP module into a folder `OCP`.
+The wheels `cadquery_ocp-8.0.1.2.0` and `cadquery_ocp_novtk-8.0.1.2.0` encapsulate the native OCP module into a folder `OCP`.
 
 ```
 OCP
@@ -58,8 +58,8 @@ The wheels are created for
 
 ### Supported Python Versions
 
-- The `cadquery_ocp-8.0.1.1.0` version can be built with pypi's `vtk==9.6.2` for Python 3.11 - 3.14.
-- The `cadquery_ocp_novtk-8.0.1.1.0` version can be built for Python 3.11 - 3.14.
+- The `cadquery_ocp-8.0.1.2.0` version can be built with pypi's `vtk==9.6.2` for Python 3.11 - 3.14.
+- The `cadquery_ocp_novtk-8.0.1.2.0` version can be built for Python 3.11 - 3.14.
 
 ### Tests
 
@@ -74,24 +74,31 @@ For **vtk** wheels:
 
 - `VTK-9.6.2-py<version>-<os>-`: The generated VTK SDK
 - `OCCT-8.0.1-py-<version>-vtk-<os>-`: The compiled OCCT SDK with VTK support
-- `OCP-source-8.0.1.1-vtk-<os>-`: The generated OCP source with VTK support
-- `OCP-8.0.1.1-VTK-vtk-py<version>-<os>-`: The compiled OCP Python module with VTK support
+- `OCP-source-8.0.1.2-vtk-<os>-`: The generated OCP source with VTK support
+- `OCP-8.0.1.2-VTK-vtk-py<version>-<os>-`: The compiled OCP Python module with VTK support
 
 For **novtk** wheels:
 
 - `OCCT-8.0.1-py-<version>-novtk-<os>-`: The compiled OCCT SDK without VTK support
-- `OCP-8.0.1.1-VTK-novtk-py<version>-<os>-`: The compiled OCP Python module without VTK support
+- `OCP-8.0.1.2-VTK-novtk-py<version>-<os>-`: The compiled OCP Python module without VTK support
 
 `<os>` being "ubuntu-22.04", "ubuntu-22.04-arm", "macos-15-intel", "macos-15", and "windows-latest".
 `<version>` being "3.11", "3.12", "3.13", and "3.14",
 
 To recompile, delete the respective [cached elements](https://github.com/bernhard-42/repackage-ocp/actions/caches) first.
 
-## OCP 8.0.1.1 stubs
+## OCP 8.0.1.2 stubs
 
-`cadquery_ocp_stubs-8.0.1.1.0`, API stubs for OCP 8.0.1.1 are created by the above github workflow
+`cadquery_ocp_stubs-8.0.1.2.0`, API stubs for OCP 8.0.1.2 are created by the above github workflow
 
 ## Changes
+
+### v8.0.1.2
+
+- Adds the `BRepGraph` and `BRepGraphInc` modules and fixes some missing fields
+- Built with pybind11 3.1 (was 2.13), following OCP. Other compiled extensions that exchange OCP objects with these wheels need to be rebuilt with pybind11 3.x
+- The wheels carry the OCCT LGPL-2.1 + Open CASCADE Exception texts, third-party notices and source pointers; `OCP.__notice__` holds the OCCT attribution
+- Nested submodules such as `OCP.TopoDS.TopoDS` can be imported directly
 
 ### v8.0.1.1
 

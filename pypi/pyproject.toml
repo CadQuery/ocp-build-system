@@ -23,5 +23,5 @@ include-package-data = true
 include = ["*", "cadquery_ocp*", "OCP"]
 
 [tool.setuptools.package-data]
-"cadquery_ocp" = ["../*.so", "../*.pyd", "*.txt", "LICENSE"]
+"cadquery_ocp" = ["../*.so", "../*.pyd", "*.txt", "LICENSE", "NOTICE"]
 "OCP" = ["*.so", "*.pyd", "*.dll", "*.dylib"]

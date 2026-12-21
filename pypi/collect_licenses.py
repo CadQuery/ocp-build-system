@@ -22,17 +22,18 @@ Backends, in priority order:
     RPM owns) for its SPDX license tag, source RPM and ``/usr/share/licenses``
     text.
   * ``conda`` - the micromamba-based mac/windows builds (no auditwheel SBOM);
-    vendored libs come from the conda environment, read from ``conda-meta``.
+    vendored libs come from the conda environment. Each one is attributed to the
+    package that owns that exact filename according to ``conda-meta``.
   * ``degraded`` - neither available: SPDX tag + upstream URL from the built-in
     table only.
 
-The OCCT LGPL + exception texts are always fetched from the pinned tag; OCCT is
-built from source in-repo, so it is never an RPM and is handled separately.
+OCCT is built from source in-repo, so it is never an RPM or conda package and is
+handled separately; its LGPL + exception texts are vendored in-repo.
 
-This is best-effort for per-library detail, but it is *strict* about the things
-that make the wheel non-redistributable if wrong: it fails if the OCCT LGPL
-texts cannot be obtained, if no vendored libraries are found at all, or if a GPL
-JBIG library is present.
+It is *strict* about the things that make the wheel non-redistributable if wrong:
+it fails if the OCCT LGPL texts or the OCP LICENSE/NOTICE cannot be obtained, if
+no vendored libraries are found at all, if a GPL JBIG library is present, or if
+any bundled component ends up without an identified license and license text.
 """
 
 from __future__ import annotations
@@ -172,7 +173,12 @@ HEADER_ONLY = [
 
 # glibc / loader libraries are provided by the platform (manylinux policy) and
 # are never vendored; ignore them if they ever appear in a closure.
-PLATFORM_LIBS = re.compile(r"^(ld-linux.*|libc|libm|libdl|libpthread|librt|libutil|libnsl|libresolv)\b")
+# Use ``fullmatch``: ``libc++`` is vendored on macOS and is not a platform library.
+PLATFORM_LIBS = re.compile(r"(ld-linux.*|lib(c|m|dl|pthread|rt|util|nsl|resolv))")
+
+# Microsoft runtime DLLs. Normally owned by conda's vc14_runtime / vcomp14, but
+# delvewheel may pick up the runner's own copy, so fall back to that package.
+MSVC_RUNTIME = re.compile(r"^(msvcp|vcruntime|concrt|vccorlib|vcomp)\d+", re.I)
 
 VAULT_BASE = "https://vault.almalinux.org/8/"
 
@@ -288,33 +294,24 @@ def build_header_only(lic_dir: Path, versions: dict[str, str]) -> list[dict]:
     return out
 
 
-def ensure_ocp_license(pkg_dir: Path, local: str, url: str) -> None:
-    """Guarantee the Apache-2.0 OCP LICENSE is present at <pkg>/LICENSE.
+def ensure_ocp_file(pkg_dir: Path, name: str, local: str) -> bool:
+    """Guarantee an OCP legal file (Apache-2.0 LICENSE, NOTICE) is at <pkg>/<name>.
 
-    setuptools packages it for the ``cadquery_ocp`` build but not for the
-    renamed ``cadquery_ocp_novtk`` package (the package-data key is not
-    renamed), so the THIRD-PARTY-NOTICES reference to ``<pkg>/LICENSE`` would
-    otherwise dangle. Prefer the copy curled into the build tree; fall back to
-    fetching it from the OCP repository."""
-    target = pkg_dir / "LICENSE"
+    setuptools packages them for the ``cadquery_ocp`` build but not for the
+    renamed ``cadquery_ocp_novtk`` package (the package-data key is not renamed),
+    so copy from the build tree. Apache-2.0 section 4 requires passing on both the
+    license and the contents of the NOTICE file."""
+    target = pkg_dir / name
     if target.is_file() and target.stat().st_size > 0:
-        log("OCP Apache LICENSE already present in package")
-        return
-    if local:
-        p = Path(local)
-        if p.is_file() and p.stat().st_size > 0:
-            shutil.copy2(p, target)
-            log(f"copied OCP Apache LICENSE into package from {local}")
-            return
-        log(f"note: --ocp-license {local} not found; will try the network")
-    if url:
-        try:
-            target.write_bytes(fetch(url))
-            log(f"fetched OCP Apache LICENSE into package from {url}")
-            return
-        except Exception as exc:
-            log(f"WARNING: could not fetch OCP Apache LICENSE from {url}: {exc}")
-    log("WARNING: OCP Apache LICENSE could not be ensured at <pkg>/LICENSE")
+        log(f"OCP {name} already present in package")
+        return True
+    p = Path(local) if local else None
+    if p and p.is_file() and p.stat().st_size > 0:
+        shutil.copy2(p, target)
+        log(f"copied OCP {name} into package from {local}")
+        return True
+    log(f"FATAL: OCP {name} not in the package and not found at {local or '(no path given)'}")
+    return False
 
 
 def prune_backup_files(root: Path) -> None:
@@ -387,31 +384,93 @@ def rpm_owned_stems(name: str) -> set[str]:
 
 
 def conda_index(conda_prefix: Path) -> list[dict]:
+    """The installed packages, as recorded in ``conda-meta/*.json``."""
     recs = []
-    meta = conda_prefix / "conda-meta"
-    if not meta.is_dir():
-        return recs
-    for j in meta.glob("*.json"):
+    for j in sorted((conda_prefix / "conda-meta").glob("*.json")):
         try:
-            data = json.loads(j.read_text())
-        except Exception:
-            continue
-        recs.append(data)
+            recs.append(json.loads(j.read_text(encoding="utf-8")))
+        except Exception as exc:
+            log(f"note: could not parse {j.name}: {exc}")
     return recs
 
 
-def conda_info(norm: str, index: list[dict], conda_prefix: Path) -> dict | None:
+def conda_owners(index: list[dict]) -> dict[str, dict]:
+    """Map each installed shared library's lower-cased basename to its package."""
+    owners: dict[str, dict] = {}
     for rec in index:
-        pkgname = rec.get("name", "")
-        if norm and (norm in pkgname.replace("-", "").replace("_", "") or pkgname.replace("-", "") in norm):
-            return {
-                "pkg": pkgname,
-                "version": str(rec.get("version", "")),
-                "license": rec.get("license") or "",
-                "source": rec.get("url") or rec.get("channel") or "conda-forge",
-                "licenses_path": rec.get("extracted_package_dir"),
-            }
-    return None
+        for f in rec.get("files") or []:
+            base = f.replace("\\", "/").rsplit("/", 1)[-1].lower()
+            if base.endswith((".dll", ".dylib")):
+                owners.setdefault(base, rec)
+    return owners
+
+
+def original_name(filename: str) -> str:
+    """Undo delvewheel's hash suffix: ``zlib-<32 hex>.dll`` -> ``zlib.dll``.
+    delocate keeps the original filename."""
+    return re.sub(r"-[0-9a-f]{32}(?=\.dll$)", "", filename, flags=re.I).lower()
+
+
+def conda_source(pkg_dir: Path) -> list[str]:
+    """``url (sha256 ...)`` of each upstream source archive in the package recipe."""
+    for name in ("rendered_recipe.yaml", "meta.yaml"):
+        recipe = pkg_dir / "info" / "recipe" / name
+        if not recipe.is_file():
+            continue
+        out: list[str] = []
+        in_source, indent, in_urls = False, 0, False
+        # Deliberately not a YAML parser: neither build env is guaranteed to have one.
+        for line in recipe.read_text(encoding="utf-8", errors="replace").splitlines():
+            if not line.strip() or line.lstrip().startswith("#"):
+                continue
+            col = len(line) - len(line.lstrip())
+            if re.fullmatch(r"\s*source:\s*", line):
+                in_source, indent, in_urls = True, col, False
+                continue
+            # list items may sit at the same column as "source:" itself
+            if in_source and (col < indent or (col == indent and not line.lstrip().startswith("- "))):
+                in_source = False
+            if not in_source:
+                continue
+            item = line.strip()
+            m = re.match(r"(?:- )?url:\s*(\S+)?$", item)
+            if m:
+                in_urls = m.group(1) is None
+                if m.group(1):
+                    out.append(m.group(1))
+                continue
+            if in_urls and re.match(r"- \w+://", item):   # mirrors of one archive
+                out.append(item[2:])
+                in_urls = False
+                continue
+            m = re.match(r"(?:- )?sha256:\s*([0-9a-f]{64})$", item)
+            if m:
+                out.append(f"sha256 {m.group(1)}")
+        out = list(dict.fromkeys(out))
+        if out:
+            return out
+    return []
+
+
+def conda_info(rec: dict) -> dict:
+    """License / source details of an installed conda package."""
+    pkg_dir = Path(rec.get("extracted_package_dir") or "")
+    home = ""
+    try:
+        home = json.loads((pkg_dir / "info" / "about.json").read_text(encoding="utf-8")).get("home") or ""
+        if isinstance(home, list):
+            home = home[0] if home else ""
+    except Exception:
+        pass
+    return {
+        "pkg": rec.get("name", ""),
+        "version": str(rec.get("version", "")),
+        "license": rec.get("license") or "",
+        "home": home,
+        "package_url": rec.get("url") or "",
+        "sources": conda_source(pkg_dir),
+        "licenses_path": pkg_dir / "info" / "licenses",
+    }
 
 
 # --------------------------------------------------------------------------- #
@@ -494,36 +553,42 @@ def build_sbom_components(sbom: dict, third_party_files: list[Path], lic_dir: Pa
     return components
 
 
-def build_nonlinux_components(third_party_files: list[Path], backend: str, lic_dir: Path) -> dict:
-    """conda / degraded inventory keyed by normalised soname."""
-    cindex = conda_index(Path(os.environ["CONDA_PREFIX"])) if backend == "conda" else []
+def build_nonlinux_components(third_party_files: list[Path], cindex: list[dict], lic_dir: Path) -> dict:
+    """conda / degraded inventory: one entry per owning conda package, or per
+    built-in-table component for a library no conda package owns."""
+    owners = conda_owners(cindex)
     components: dict[str, dict] = {}
     for lib in third_party_files:
         norm = norm_name(lib.name)
+        orig = original_name(lib.name)
+        rec = owners.get(orig)
+        if rec is None and MSVC_RUNTIME.match(orig):
+            rec = next((r for r in cindex if r.get("name") == "vc14_runtime"), None)
+        info = conda_info(rec) if rec else None
         known = KNOWN.get(norm)
-        rec = conda_info(norm, cindex, Path(os.environ["CONDA_PREFIX"])) if backend == "conda" else None
-        display = known[0] if known else (rec["pkg"] if rec else norm)
+        display = info["pkg"] if info else (known[0] if known else norm)
         if display in components:
             components[display]["files"].append(lib.name)
             continue
+        if info is None:
+            log(f"note: {lib.name} is owned by no conda package; using the built-in table")
         entry = {
             "name": display,
             "rpm": "",
-            "version": rec["version"] if rec else "",
-            "license": (rec["license"] if rec and rec.get("license") else (known[1] if known else "unknown")),
+            "version": info["version"] if info else "",
+            "license": (info["license"] if info else "") or (known[1] if known else "unknown"),
             "source_rpm": "",
-            "url": known[2] if known else "",
+            "package_url": info["package_url"] if info else "",
+            "sources": info["sources"] if info else [],
+            "url": (info["home"] if info else "") or (known[2] if known else ""),
             "note": "",
             "files": [lib.name],
             "license_files": [],
         }
         dest = lic_dir / re.sub(r"[^A-Za-z0-9_.-]", "_", display)
-        if backend == "conda" and rec and rec.get("licenses_path"):
-            lp = Path(rec["licenses_path"]) / "info" / "licenses"
-            entry["license_files"] = copy_license_dir(lp, dest)
+        if info:
+            entry["license_files"] = copy_license_dir(info["licenses_path"], dest)
         apply_fallback(entry, dest, rpm_name="", norm=norm)
-        if not entry["license_files"]:
-            log(f"note: no license text (conda or vendored) for {display} - recording SPDX tag + source pointer only")
         components[display] = entry
     return components
 
@@ -545,9 +610,8 @@ def main() -> int:
     ap.add_argument("--build-info", default="")
     ap.add_argument("--ocp-license", default="",
                     help="path to the Apache-2.0 OCP LICENSE to guarantee at <pkg>/LICENSE")
-    ap.add_argument("--ocp-license-url",
-                    default="https://raw.githubusercontent.com/CadQuery/OCP/refs/heads/master/LICENSE",
-                    help="fallback URL for the OCP LICENSE if --ocp-license is absent")
+    ap.add_argument("--ocp-notice", default="",
+                    help="path to the OCP NOTICE to guarantee at <pkg>/NOTICE")
     ap.add_argument("--libtiff-srpm", default="",
                     help="exact AlmaLinux source RPM libtiff was rebuilt from (Linux only)")
     ap.add_argument("--rapidjson-rev", default="", help="RapidJSON revision compiled into OCCT")
@@ -561,7 +625,10 @@ def main() -> int:
     lic_dir.mkdir(parents=True, exist_ok=True)
 
     # guarantee the Apache-2.0 OCP LICENSE the notices reference is in the package
-    ensure_ocp_license(pkg_dir, args.ocp_license, args.ocp_license_url)
+    # (and the NOTICE that Apache-2.0 section 4(d) requires alongside it)
+    if not all([ensure_ocp_file(pkg_dir, "LICENSE", args.ocp_license),
+                ensure_ocp_file(pkg_dir, "NOTICE", args.ocp_notice)]):
+        return 5
 
     sbom = load_sbom(root)
     if sbom is not None and shutil.which("rpm"):
@@ -573,11 +640,7 @@ def main() -> int:
     log(f"backend={backend}")
 
     # --- OCCT LGPL + exception ----------------------------------------------
-    # These two texts are invariant for the OCCT line, so they are vendored in
-    # the repo (license-fallbacks/OpenCASCADE-OCCT/) and the build does not
-    # depend on a live network fetch - a transient GitHub-raw outage (e.g. HTTP
-    # 503) must not sink the wheel. The pinned-tag download is kept only as a
-    # fallback for the unlikely case that a vendored copy is missing.
+    # Vendored so the build needs no network; the pinned tag is only a fallback.
     occt_dir = lic_dir / "OpenCASCADE-OCCT"
     occt_dir.mkdir(parents=True, exist_ok=True)
     vendored = FALLBACKS_DIR / "OpenCASCADE-OCCT"
@@ -606,7 +669,7 @@ def main() -> int:
     third_party_files: list[Path] = []
     for lib in libs:
         norm = norm_name(lib.name)
-        if PLATFORM_LIBS.match(f"lib{norm}"):
+        if PLATFORM_LIBS.fullmatch(f"lib{norm}"):
             continue
         if "jbig" in norm:
             log("FATAL: GPL JBIG library present in wheel")
@@ -620,7 +683,11 @@ def main() -> int:
         components = build_sbom_components(sbom, third_party_files, lic_dir,
                                            libtiff_srpm=args.libtiff_srpm)
     else:
-        components = build_nonlinux_components(third_party_files, backend, lic_dir)
+        cindex = conda_index(Path(os.environ["CONDA_PREFIX"])) if backend == "conda" else []
+        components = build_nonlinux_components(third_party_files, cindex, lic_dir)
+        if not args.rapidjson_rev:   # mac/windows take RapidJSON from conda, not a pinned revision
+            args.rapidjson_rev = next((str(r.get("version", "")) for r in cindex
+                                       if r.get("name") == "rapidjson"), "")
 
     # header-only / statically incorporated code (compiled into the binaries,
     # never shipped as a separate shared library)
@@ -631,6 +698,15 @@ def main() -> int:
 
     log(f"OCCT libraries: {occt_count}; other components: {len(components)}; "
         f"header-only: {len(header_only)}")
+
+    # Never ship a component we cannot account for.
+    gaps = [e for e in [*components.values(), *header_only]
+            if not e["license_files"] or e["license"] == "unknown"]
+    for e in gaps:
+        log(f"FATAL: no {'license text' if not e['license_files'] else 'identified license'} "
+            f"for {e['name']} ({', '.join(e.get('files', [])) or 'header-only'})")
+    if gaps:
+        return 6
 
     # --- write the notices ---------------------------------------------------
     occt_block = (
@@ -646,7 +722,7 @@ def main() -> int:
         "===================",
         "",
         "This wheel bundles the following native libraries in addition to the",
-        f"Apache-2.0 licensed OCP binding code (see {args.pkg}/LICENSE).",
+        f"Apache-2.0 licensed OCP binding code (see {args.pkg}/LICENSE and NOTICE).",
         "Full license texts are under this package's licenses/ directory.",
         "",
         occt_block,
@@ -666,7 +742,9 @@ def main() -> int:
         if entry.get("source_rpm"):
             block.append(f"  Source RPM: {entry['source_rpm']}  (AlmaLinux 8 vault; see CORRESPONDING-SOURCE.txt)")
         else:
-            block.append(f"  Source package: {entry.get('source_rpm') or 'see CORRESPONDING-SOURCE.txt'}")
+            pkg_url = entry.get("package_url")
+            block.append("  Source package: " + (f"{pkg_url}  (see CORRESPONDING-SOURCE.txt)" if pkg_url
+                                                 else "see CORRESPONDING-SOURCE.txt"))
         if entry.get("note"):
             block.append(f"  Note: {entry['note']}")
         block += [
@@ -731,11 +809,16 @@ def main() -> int:
         ]
     else:
         cs += [
-            "Bundled third-party libraries are built from their distribution's source",
-            "packages (identical upstream source, distro patches); the exact package",
-            "names and versions are recorded in THIRD-PARTY-NOTICES.txt.",
+            "Bundled third-party libraries are the unmodified binaries of the conda-forge",
+            "packages below. Each package archive also contains the exact build recipe and",
+            "any patches applied (info/recipe/); the upstream sources it was built from are",
+            "listed under it.",
             "",
         ]
+        for e in sorted(components.values(), key=lambda e: e["name"].lower()):
+            cs.append(f"  - {e['name']} {e['version']}: {e.get('package_url') or e['url']}".rstrip())
+            cs += [f"      {s}" for s in e.get("sources") or []]
+        cs.append("")
     (pkg_dir / "CORRESPONDING-SOURCE.txt").write_text("\n".join(cs))
 
     # build manifest (answers "exact revisions / patches / flags")
@@ -761,8 +844,8 @@ def main() -> int:
         dl.mkdir(parents=True, exist_ok=True)
         for f in ("THIRD-PARTY-NOTICES.txt", "CORRESPONDING-SOURCE.txt", "BUILD-MANIFEST.txt"):
             shutil.copy2(pkg_dir / f, dl / f)
-        if (pkg_dir / "LICENSE").is_file():
-            shutil.copy2(pkg_dir / "LICENSE", dl / "LICENSE")
+        for f in ("LICENSE", "NOTICE"):
+            shutil.copy2(pkg_dir / f, dl / f)
         if lic_dir.is_dir():
             shutil.copytree(lic_dir, dl, dirs_exist_ok=True)
 
