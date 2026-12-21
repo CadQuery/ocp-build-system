@@ -502,7 +502,7 @@ runs:
         mv *.whl ../dist/
         cd ..
 
-        unzip -l dist/${PKG_NAME}*.whl
+        python -m zipfile -l dist/${PKG_NAME}*.whl
 
     
     - name: (manylinux) Delocate the cadquery_ocp wheel
@@ -551,7 +551,7 @@ runs:
         cd ..
 
         # fail the build if a GPL JBIG library sneaked back into the wheel
-        if unzip -l wheel/*.whl | grep -qi jbig; then echo "ERROR: GPL JBIG library in wheel"; exit 1; fi
+        if grep -qi jbig <<< "$(python -m zipfile -l wheel/*.whl)"; then echo "ERROR: GPL JBIG library in wheel"; exit 1; fi
 
     
     - name: (Mac) Delocate the cadquery_ocp wheel
@@ -671,19 +671,19 @@ runs:
         rm -rf "$UNPACKED"
 
         echo "=> wheel now contains:"
-        unzip -l ${PKG_NAME}*.whl | grep -iE "licenses/|NOTICES|CORRESPONDING|MANIFEST" || true
+        python -m zipfile -l ${PKG_NAME}*.whl | grep -iE "licenses/|NOTICES|CORRESPONDING|MANIFEST" || true
 
         # Regression guard (OCP issue #234, finding 6): the OCCT LGPL + exception
         # texts and the third-party notices must be present in every wheel, or an
         # OCCT update / refactor has silently dropped the required notices.
-        contents=$(unzip -l ${PKG_NAME}*.whl)
+        contents=$(python -m zipfile -l ${PKG_NAME}*.whl)
         for required in \
           "licenses/OpenCASCADE-OCCT/LICENSE_LGPL_21.txt" \
           "licenses/OpenCASCADE-OCCT/OCCT_LGPL_EXCEPTION.txt" \
           "${PKG_NAME}/LICENSE" \
           "${PKG_NAME}/NOTICE" \
           "THIRD-PARTY-NOTICES.txt"; do
-          if ! echo "$contents" | grep -q "$required"; then
+          if ! grep -q "$required" <<< "$contents"; then
             echo "ERROR: required license material '$required' missing from wheel (OCP#234 / issue #71)"
             exit 1
           fi

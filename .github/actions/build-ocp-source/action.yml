@@ -50,7 +50,7 @@ runs:
         set -u
         set -o pipefail
 
-        bash "$GITHUB_WORKSPACE/.github/scripts/retry.sh" -- dnf install -y -q curl unzip
+        bash "$GITHUB_WORKSPACE/.github/scripts/retry.sh" -- dnf install -y -q curl
 
     - name: Set up Python ${{ inputs.python-version }} via micromamba [PYWRAP=true]
       if: env.PYWRAP == 'true' && steps.cache-ocp-source-restore.outputs.cache-hit != 'true'
@@ -152,6 +152,14 @@ runs:
     # (env.PYWRAP=false)
     # - - - - - - - - - - - - - - - - - - - - -
 
+    - name: Install uv
+      if: env.PYWRAP == 'false'
+      uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 #v9.0.0
+      with:
+        python-version: "3.12"
+        # enable-cache: true
+        activate-environment: true
+
     - name: Download official OCP source [PYWRAP=false]
       if: env.PYWRAP == 'false'
       shell: bash -l {0}
@@ -172,7 +180,8 @@ runs:
           $RETRY curl -fL -O ${{ env.SOURCE_URL }}/${{ env.OCP }}/OCP_src_stubs_Windows.zip
         fi
         # The 8.x archives extract flat, so unpack into a directory of our own.
-        unzip -q OCP_src_stubs_*.zip -d OCP_src
+        # Python rather than unzip, which the Windows runners lack.
+        python -m zipfile -e OCP_src_stubs_*.zip OCP_src
         rm *.zip
 
         mv OCP_src/OCP-stubs pypi-stubs/
@@ -199,14 +208,6 @@ runs:
     # - - - - - - - - - - - - - - - - - - - - -
     # Build the Python stubs (only for PYWRAP=false, stubs are downloaded)
     # - - - - - - - - - - - - - - - - - - - - -
-
-    - name: Install uv
-      if: env.PYWRAP == 'false'
-      uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 #v9.0.0
-      with:
-        python-version: "3.12"
-        # enable-cache: true
-        activate-environment: true
 
     - name: Create OCP stubs wheel
       if: env.PYWRAP == 'false'
@@ -246,23 +247,26 @@ runs:
         # exception texts and the third-party notices (PEP 639 license-files ->
         # *.dist-info/licenses/). Fail if a packaging change dropped them.
         for whl in *.whl; do
-          contents=$(unzip -l "$whl")
+          contents=$(python -m zipfile -l "$whl")
           for required in \
             "licenses/LICENSE_LGPL_21.txt" \
             "licenses/OCCT_LGPL_EXCEPTION.txt" \
             "licenses/NOTICE" \
             "licenses/THIRD-PARTY-NOTICES.txt"; do
-            if ! echo "$contents" | grep -q "$required"; then
+            if ! grep -q "$required" <<< "$contents"; then
               echo "ERROR: '$required' missing from stubs wheel $whl (OCP#234 finding 6)"
               exit 1
             fi
           done
           # the .pyi files themselves must carry the per-file OCCT notice
-          sample=$(unzip -Z1 "$whl" | grep -m1 '\.pyi$' || true)
-          if [ -n "$sample" ] && ! unzip -p "$whl" "$sample" | grep -q "OCCT_LGPL_EXCEPTION"; then
-            echo "ERROR: $sample in $whl lacks the per-file OCCT license notice (OCP#234)"
-            exit 1
-          fi
+          python - "$whl" <<'EOF'
+        import sys, zipfile
+        whl = zipfile.ZipFile(sys.argv[1])
+        stubs = [n for n in whl.namelist() if n.endswith(".pyi")]
+        bad = [n for n in stubs if b"OCCT_LGPL_EXCEPTION" not in whl.read(n)]
+        if bad or not stubs:
+            sys.exit(f"ERROR: {len(bad)} of {len(stubs)} stubs lack the OCCT license notice (OCP#234): {bad[:5]}")
+        EOF
         done
         echo "=> stubs wheels carry OCCT license texts + per-file notices"
 
