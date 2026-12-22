@@ -186,6 +186,11 @@ runs:
         grep -q '"cadquery-ocp==[^"]*"' setup.py
         sed -i.bak 's/"cadquery-ocp==[^"]*"/"cadquery-ocp==${{ env.WHEEL }}"/' setup.py
 
+        # cadquery's version line nests "" quotes in an f-string, which needs Python 3.12
+        # although it declares >=3.11. Rewrite it in 3.11 syntax; no-op once fixed upstream.
+        sed -i.bak "s/f\"+{SHORT_SHA}\" if SHORT_SHA else \"\"/('+' + SHORT_SHA) if SHORT_SHA else ''/" setup.py
+        rm -f setup.py.bak
+
         uv pip install .
         uv run --no-sync python -c "import OCP; assert OCP.__version__ == '${{ env.OCP }}', f'testing the wrong OCP: {OCP.__version__}'"
 
