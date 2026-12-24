@@ -35,9 +35,9 @@ runs:
         set -u
         set -o pipefail
 
-        dnf install -y -q \
+        bash "$GITHUB_WORKSPACE/.github/scripts/retry.sh" -- dnf install -y -q \
           ca-certificates mesa-libGL-devel mesa-libEGL-devel mesa-libGLU-devel freeglut-devel \
-          git patch curl > /dev/null 2>&1
+          git patch curl
 
     # - - -
 
@@ -50,7 +50,7 @@ runs:
         set -u
         set -o pipefail
 
-        dnf install -y -q curl unzip > /dev/null 2>&1
+        bash "$GITHUB_WORKSPACE/.github/scripts/retry.sh" -- dnf install -y -q curl
 
     - name: Set up Python ${{ inputs.python-version }} via micromamba [PYWRAP=true]
       if: env.PYWRAP == 'true' && steps.cache-ocp-source-restore.outputs.cache-hit != 'true'
@@ -91,11 +91,12 @@ runs:
         set -u
         set -o pipefail
 
-        git clone https://github.com/cadquery/OCP.git
+        RETRY="bash $GITHUB_WORKSPACE/.github/scripts/retry.sh --"
+        $RETRY git clone https://github.com/cadquery/OCP.git
         cd OCP
         # use master for the time being
         # git checkout -b V${{ env.OCP }} tags/${{ env.OCP }}
-        git submodule update --init
+        $RETRY git submodule update --init
 
     # - - -
 
@@ -132,7 +133,7 @@ runs:
 
         micromamba activate build-ocp-source
         cd OCP
-        micromamba create --yes --platform win-64 --no-deps --prefix ./occt  occt=${{ env.OCCT }}
+        bash "$GITHUB_WORKSPACE/.github/scripts/retry.sh" -- micromamba create --yes --platform win-64 --no-deps --prefix ./occt occt=${{ env.OCCT }}
 
         cmake -DPython_ROOT_DIR=$CONDA_PREFIX \
               -DPython3_ROOT_DIR=$CONDA_PREFIX \
@@ -151,6 +152,14 @@ runs:
     # (env.PYWRAP=false)
     # - - - - - - - - - - - - - - - - - - - - -
 
+    - name: Install uv
+      if: env.PYWRAP == 'false'
+      uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 #v9.0.0
+      with:
+        python-version: "3.12"
+        # enable-cache: true
+        activate-environment: true
+
     - name: Download official OCP source [PYWRAP=false]
       if: env.PYWRAP == 'false'
       shell: bash -l {0}
@@ -162,15 +171,17 @@ runs:
 
         rm -fr OCP  # remove the cached sources again
 
+        RETRY="bash $GITHUB_WORKSPACE/.github/scripts/retry.sh --"
         if [[ ${{ inputs.os }} == "macos-15-intel" || ${{ inputs.os }} == "macos-15" ]]; then
-          curl -fL -O ${{ env.SOURCE_URL }}/${{ env.OCP }}/OCP_src_stubs_OSX.zip
+          $RETRY curl -fL -O ${{ env.SOURCE_URL }}/${{ env.OCP }}/OCP_src_stubs_OSX.zip
         elif [[ ${{ inputs.os }} == "ubuntu-22.04" || ${{ inputs.os }} == "ubuntu-22.04-arm" ]]; then
-          curl -fL -O ${{ env.SOURCE_URL }}/${{ env.OCP }}/OCP_src_stubs_Linux.zip
+          $RETRY curl -fL -O ${{ env.SOURCE_URL }}/${{ env.OCP }}/OCP_src_stubs_Linux.zip
         else
-          curl -fL -O ${{ env.SOURCE_URL }}/${{ env.OCP }}/OCP_src_stubs_Windows.zip
+          $RETRY curl -fL -O ${{ env.SOURCE_URL }}/${{ env.OCP }}/OCP_src_stubs_Windows.zip
         fi
         # The 8.x archives extract flat, so unpack into a directory of our own.
-        unzip -q OCP_src_stubs_*.zip -d OCP_src
+        # Python rather than unzip, which the Windows runners lack.
+        python -m zipfile -e OCP_src_stubs_*.zip OCP_src
         rm *.zip
 
         mv OCP_src/OCP-stubs pypi-stubs/
@@ -198,14 +209,6 @@ runs:
     # Build the Python stubs (only for PYWRAP=false, stubs are downloaded)
     # - - - - - - - - - - - - - - - - - - - - -
 
-    - name: Install uv
-      if: env.PYWRAP == 'false'
-      uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 #v9.0.0
-      with:
-        python-version: "3.12"
-        # enable-cache: true
-        activate-environment: true
-
     - name: Create OCP stubs wheel
       if: env.PYWRAP == 'false'
       shell: bash -l {0}
@@ -214,6 +217,18 @@ runs:
 
         cd pypi-stubs
         sed -i.bak 's/0\.0\.0\.0/${{ env.WHEEL }}/g' pyproject.toml
+
+        # OCP issue #234 safety net: every shipped .pyi stub embeds OCCT header
+        # documentation, so in source form it must carry the OCCT per-file LGPL +
+        # exception notice. The OCP generator is expected to emit it; this adds it
+        # only to files that arrive without one (idempotent; never duplicated).
+        python "$GITHUB_WORKSPACE/add_license_headers.py" \
+          --root OCP-stubs --occt "${{ env.OCCT }}" --ext .pyi
+
+        # Apache-2.0 section 4(d): pass on the NOTICE of the OCP release being packaged
+        bash "$GITHUB_WORKSPACE/.github/scripts/retry.sh" -- \
+          curl -fL -o licenses/NOTICE https://raw.githubusercontent.com/CadQuery/OCP/${{ env.OCP }}/NOTICE
+
         uv build --wheel
 
         # Retag wheel with platform-specific tags
@@ -226,6 +241,34 @@ runs:
           wheel tags --platform-tag "$plat" "$ORIG_WHEEL"
         done
         rm "$ORIG_WHEEL"
+
+        # Regression guard (OCP issue #234, finding 6): the stubs embed OCCT
+        # header documentation, so every stubs wheel must ship the OCCT LGPL +
+        # exception texts and the third-party notices (PEP 639 license-files ->
+        # *.dist-info/licenses/). Fail if a packaging change dropped them.
+        for whl in *.whl; do
+          contents=$(python -m zipfile -l "$whl")
+          for required in \
+            "licenses/LICENSE_LGPL_21.txt" \
+            "licenses/OCCT_LGPL_EXCEPTION.txt" \
+            "licenses/NOTICE" \
+            "licenses/THIRD-PARTY-NOTICES.txt"; do
+            if ! grep -q "$required" <<< "$contents"; then
+              echo "ERROR: '$required' missing from stubs wheel $whl (OCP#234 finding 6)"
+              exit 1
+            fi
+          done
+          # the .pyi files themselves must carry the per-file OCCT notice
+          python - "$whl" <<'EOF'
+        import sys, zipfile
+        whl = zipfile.ZipFile(sys.argv[1])
+        stubs = [n for n in whl.namelist() if n.endswith(".pyi")]
+        bad = [n for n in stubs if b"OCCT_LGPL_EXCEPTION" not in whl.read(n)]
+        if bad or not stubs:
+            sys.exit(f"ERROR: {len(bad)} of {len(stubs)} stubs lack the OCCT license notice (OCP#234): {bad[:5]}")
+        EOF
+        done
+        echo "=> stubs wheels carry OCCT license texts + per-file notices"
 
     - name: Upload cadquery_ocp stubs wheel
       if: env.PYWRAP == 'false'
