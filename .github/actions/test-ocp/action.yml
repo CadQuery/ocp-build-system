@@ -88,7 +88,8 @@ runs:
 
         uv pip list
 
-        uv run python -c "import OCP; print('Success: OCP', OCP.__version__)"
+        # __notice__: OCCT attribution (OCP#234); BRepGraph.Detail: nested submodule import
+        uv run python -c "import OCP, OCP.BRepGraph.Detail; assert OCP.__version__ == '${{ env.OCP }}', OCP.__version__; assert 'OPEN CASCADE SAS' in OCP.__notice__; print('Success: OCP', OCP.__version__)"
 
     # - - -
 
@@ -98,6 +99,9 @@ runs:
         # Run build123d tests
         set -e
         set -o pipefail
+
+        # Retry wrapper for flaky git clones / index fetches.
+        RETRY="bash $GITHUB_WORKSPACE/.github/scripts/retry.sh --"
 
         uv pip install packaging pytest
 
@@ -114,17 +118,17 @@ runs:
         # patched sources instead of the unpatched PyPI releases (which would also drag
         # cadquery-ocp-proxy back to 7.9 via their "< 8.0" bounds).
         # These patches are meant to go upstream; drop this block once both release.
-        git clone https://github.com/gongfan99/ocp_gordon.git
+        $RETRY git clone https://github.com/gongfan99/ocp_gordon.git
         git -C ocp_gordon checkout 977399a97d47e45e4b4746917bbdc1bb7141d709
         git -C ocp_gordon apply ../patches/ocp_gordon-ocp8.patch
         uv pip install ./ocp_gordon
 
-        git clone https://github.com/snoyer/ocpsvg.git
+        $RETRY git clone https://github.com/snoyer/ocpsvg.git
         git -C ocpsvg checkout 83f57aa0b3d5636d64405238f39914917ef9e234
         git -C ocpsvg apply ../patches/ocpsvg-ocp8.patch
         uv pip install ./ocpsvg
 
-        git clone https://github.com/gumyr/build123d.git
+        $RETRY git clone https://github.com/gumyr/build123d.git
         cd build123d
         git checkout 2851b011901c5603eace947f411ebda9191b739c
 
@@ -173,10 +177,22 @@ runs:
 
         uv pip install "pytest<8.3.4" docutils ipython  # pin pytest to avoid atexit segfault on Windows
 
-        git clone https://github.com/cadquery/cadquery.git
+        bash "$GITHUB_WORKSPACE/.github/scripts/retry.sh" -- git clone https://github.com/cadquery/cadquery.git
         cd cadquery
 
+        # cadquery pins an exact cadquery-ocp release. Repoint it at the wheel under test,
+        # otherwise uv silently replaces that wheel with the pinned one from PyPI. The grep
+        # makes an upstream change to the pin fail loudly instead of letting sed no-op.
+        grep -q '"cadquery-ocp==[^"]*"' setup.py
+        sed -i.bak 's/"cadquery-ocp==[^"]*"/"cadquery-ocp==${{ env.WHEEL }}"/' setup.py
+
+        # cadquery's version line nests "" quotes in an f-string, which needs Python 3.12
+        # although it declares >=3.11. Rewrite it in 3.11 syntax; no-op once fixed upstream.
+        sed -i.bak "s/f\"+{SHORT_SHA}\" if SHORT_SHA else \"\"/('+' + SHORT_SHA) if SHORT_SHA else ''/" setup.py
+        rm -f setup.py.bak
+
         uv pip install .
+        uv run --no-sync python -c "import OCP; assert OCP.__version__ == '${{ env.OCP }}', f'testing the wrong OCP: {OCP.__version__}'"
 
         # 7.9. COMPATIBILITY ISSUE
         # 8.0 try without

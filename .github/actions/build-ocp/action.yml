@@ -47,13 +47,15 @@ runs:
         # (manylinux) Install dependencies
         # System libs only - never from conda, which would put conda binaries in the wheel.
         set -e
-        dnf install -y -q epel-release > /dev/null 2>&1 || true
-        dnf install -y -q \
+        # Retry wrapper for flaky network ops (dnf mirror / GitHub hiccups).
+        RETRY="bash $GITHUB_WORKSPACE/.github/scripts/retry.sh --"
+        $RETRY dnf install -y -q epel-release || true
+        $RETRY dnf install -y -q \
           mesa-libGL-devel mesa-libEGL-devel mesa-libGLU-devel freeglut-devel libXcursor-devel \
           libX11-devel libXi-devel libXmu-devel \
           freeimage-devel freetype-devel fontconfig-devel fmt-devel \
           git patch ca-certificates curl unzip cpio dnf-plugins-core \
-          autoconf automake libtool libjpeg-turbo-devel xz-devel libzstd-devel libwebp-devel zlib-devel > /dev/null 2>&1
+          autoconf automake libtool libjpeg-turbo-devel xz-devel libzstd-devel libwebp-devel zlib-devel
 
         # AlmaLinux 8 ships the real rapidjson 1.1.0 (2016), which GCC 14 rejects with
         # "assignment of read-only member GenericStringRef::length". Upstream has cut no
@@ -62,9 +64,14 @@ runs:
         # the fix - which is why the previous conda-based build never hit this. Pinning a
         # master revision here keeps us in sync with what conda provided.
         RAPIDJSON_REV=24b5e7a8b27f42fa16b96fc70aade9106cf7102f
-        curl -Ls https://github.com/Tencent/rapidjson/archive/${RAPIDJSON_REV}.tar.gz | tar xz -C /tmp
+        # Download then extract as two steps: -f makes curl fail (and retry) on an HTTP
+        # error instead of piping an error page into tar.
+        $RETRY curl -fLs -o /tmp/rapidjson.tar.gz https://github.com/Tencent/rapidjson/archive/${RAPIDJSON_REV}.tar.gz
+        tar xzf /tmp/rapidjson.tar.gz -C /tmp
         rm -rf /usr/include/rapidjson
         cp -r /tmp/rapidjson-${RAPIDJSON_REV}/include/rapidjson /usr/include/
+        # record the exact revision for the third-party license notices
+        echo "RAPIDJSON_REV=${RAPIDJSON_REV}" >> "$GITHUB_ENV"
 
     # - - -
 
@@ -79,6 +86,8 @@ runs:
         set -e
         mkdir -p /tmp/tiff && cd /tmp/tiff
         dnf download --source libtiff -q
+        # record the exact source RPM for CORRESPONDING-SOURCE / the license notices
+        echo "TIFF_SRPM=$(basename "$(ls *.src.rpm | head -1)")" >> "$GITHUB_ENV"
         rpm2cpio *.src.rpm | cpio -idm --quiet
         tar xf tiff-*.tar.*
         cd tiff-*/
@@ -118,7 +127,7 @@ runs:
         set -e
         echo "uv: $(command -v uv) $(uv --version)"
         uv pip install -q \
-          pip "pybind11==2.13.*" cmake ninja pybind11-stubgen setuptools wheel auditwheel patchelf
+          pip "pybind11==${{ env.PYBIND11 }}.*" cmake ninja pybind11-stubgen setuptools wheel auditwheel patchelf
         python -V
 
     # micromamba is default Python env for Windows and MacOS for accessing fontconfig, freetype, freeimage
@@ -292,15 +301,10 @@ runs:
           done
         fi
 
-        # OCP's pybind11 translation units are memory-hungry: -j<all cpus> was
-        # OOM-killed (exit 137) on all four 4-vCPU Linux runners at ~97% of the
-        # build. -j(cpus-1) cleared x86_64 but aarch64 still OOMed, so leave it
-        # one core more headroom.
+        # BRepGraph.cpp peaks at ~5 GB, so leave two cores free to fit in the
+        # runners' 16 GB.
         MEM_GB=$(awk '/MemTotal/{printf "%d", $2/1048576}' /proc/meminfo 2>/dev/null || echo "?")
-        JOBS=$(( ${{ steps.cpu-count.outputs.cpu_count }} - 1 ))
-        if [ "$(uname -m)" = "aarch64" ]; then
-          JOBS=$(( ${{ steps.cpu-count.outputs.cpu_count }} - 2 ))
-        fi
+        JOBS=$(( ${{ steps.cpu-count.outputs.cpu_count }} - 2 ))
         [ "$JOBS" -lt 1 ] && JOBS=1
         echo "=> ${{ steps.cpu-count.outputs.cpu_count }} CPUs, ${MEM_GB} GB RAM, $(uname -m): building OCP with -j $JOBS"
         ninja -C build -j $JOBS
@@ -442,7 +446,11 @@ runs:
 
         mkdir $PKG_NAME
         cd $PKG_NAME
-        curl -O https://raw.githubusercontent.com/CadQuery/OCP/refs/heads/master/LICENSE
+        # Apache-2.0 section 4: pass on OCP's LICENSE and NOTICE, from the release being built.
+        # -fL so an HTTP error fails (and retries) instead of saving an error page.
+        for f in LICENSE NOTICE; do
+          bash "$GITHUB_WORKSPACE/.github/scripts/retry.sh" -- curl -fL -O https://raw.githubusercontent.com/CadQuery/OCP/${{ env.OCP }}/$f
+        done
         cd ..
 
         if [[ "$RUNNER_OS" == "Windows" ]]; then
@@ -485,14 +493,16 @@ runs:
         cd work
         python -m wheel unpack ../dist/${PKG_NAME}*.whl
         cd ${PKG_NAME}*
+        # -i.bak works with both GNU and BSD sed; remove the backup so it isn't packed.
         sed -i.bak "s/Root-Is-Purelib: true/Root-Is-Purelib: false/" ${PKG_NAME}*/WHEEL
+        rm -f ${PKG_NAME}*/WHEEL.bak
         cd ..
         python -m wheel pack ${PKG_NAME}*
         rm ../dist/${PKG_NAME}*.whl
         mv *.whl ../dist/
         cd ..
 
-        unzip -l dist/${PKG_NAME}*.whl
+        python -m zipfile -l dist/${PKG_NAME}*.whl
 
     
     - name: (manylinux) Delocate the cadquery_ocp wheel
@@ -541,7 +551,7 @@ runs:
         cd ..
 
         # fail the build if a GPL JBIG library sneaked back into the wheel
-        if unzip -l wheel/*.whl | grep -qi jbig; then echo "ERROR: GPL JBIG library in wheel"; exit 1; fi
+        if grep -qi jbig <<< "$(python -m zipfile -l wheel/*.whl)"; then echo "ERROR: GPL JBIG library in wheel"; exit 1; fi
 
     
     - name: (Mac) Delocate the cadquery_ocp wheel
@@ -602,7 +612,85 @@ runs:
 
         PATH=~/opt/local/occt-${{ env.OCCT }}-${{ inputs.use-vtk }}/win64/vc14/bin/:$PATH delvewheel repair $EXCLUDE --wheel-dir wheel --namespace-pkg ${PKG_NAME} dist/*.whl
 
-    
+
+    - name: (All) Collect third-party license notices
+      shell: bash -l {0}
+      run: |
+        # (All) Collect third-party license notices
+        # Runs against the repaired wheel (post auditwheel/delocate/delvewheel), so it
+        # documents exactly the native libraries that ship. Writes THIRD-PARTY-NOTICES,
+        # CORRESPONDING-SOURCE and BUILD-MANIFEST plus a licenses/ dir into the wheel.
+        set -e
+        set -o pipefail
+
+        # mac/windows resolve python from the micromamba env; Linux uses the active uv venv
+        if [[ "$RUNNER_OS" != "Linux" ]]; then
+          micromamba activate build-ocp
+        fi
+
+        if [[ "${{ inputs.use-vtk }}" == "vtk" ]]; then
+          PKG_NAME="cadquery_ocp"
+        else
+          PKG_NAME="cadquery_ocp_novtk"
+        fi
+
+        OCCT_TAG="V$(echo '${{ env.OCCT }}' | tr '.' '_')"
+        OCCT_PATCHES=$(ls patches/occt-${{ env.OCCT }}/ 2>/dev/null | sed "s#^#patches/occt-${{ env.OCCT }}/#" | paste -sd, - || true)
+        BUILD_INFO="Platform tag: ${{ inputs.plat }}
+        Python: ${{ inputs.python-version }}  (${RUNNER_OS}, $(uname -m 2>/dev/null || echo n/a))
+        VTK variant: ${{ inputs.use-vtk }}
+        C++ standard: C++17   OCCT BUILD_OPT_PROFILE: Production
+        Repair tool: ${{ inputs.delocate }}
+        Built by GitHub Actions run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        Source commit: ${{ github.sha }}"
+
+        cd pypi/wheel
+        python -m wheel unpack ${PKG_NAME}*.whl
+        rm ${PKG_NAME}*.whl
+        UNPACKED=$(ls -d ${PKG_NAME}-${{ env.WHEEL }})
+
+        # exact versions of the header-only components for the notices
+        PYBIND11_VER=$(python -c "import pybind11; print(pybind11.__version__)" 2>/dev/null || echo "")
+
+        python ../collect_licenses.py \
+          --wheel-root "$UNPACKED" \
+          --pkg "$PKG_NAME" \
+          --occt-version "${{ env.OCCT }}" \
+          --occt-tag "$OCCT_TAG" \
+          --ocp-version "${{ env.WHEEL }}" \
+          --ocp-source-url "${{ env.SOURCE_URL }}/${{ env.OCP }}/" \
+          --occt-patches "$OCCT_PATCHES" \
+          --ocp-license "../${PKG_NAME}/LICENSE" \
+          --ocp-notice "../${PKG_NAME}/NOTICE" \
+          --libtiff-srpm "${TIFF_SRPM:-}" \
+          --rapidjson-rev "${RAPIDJSON_REV:-}" \
+          --pybind11-version "$PYBIND11_VER" \
+          --build-info "$BUILD_INFO"
+
+        python -m wheel pack "$UNPACKED"
+        rm -rf "$UNPACKED"
+
+        echo "=> wheel now contains:"
+        python -m zipfile -l ${PKG_NAME}*.whl | grep -iE "licenses/|NOTICES|CORRESPONDING|MANIFEST" || true
+
+        # Regression guard (OCP issue #234, finding 6): the OCCT LGPL + exception
+        # texts and the third-party notices must be present in every wheel, or an
+        # OCCT update / refactor has silently dropped the required notices.
+        contents=$(python -m zipfile -l ${PKG_NAME}*.whl)
+        for required in \
+          "licenses/OpenCASCADE-OCCT/LICENSE_LGPL_21.txt" \
+          "licenses/OpenCASCADE-OCCT/OCCT_LGPL_EXCEPTION.txt" \
+          "${PKG_NAME}/LICENSE" \
+          "${PKG_NAME}/NOTICE" \
+          "THIRD-PARTY-NOTICES.txt"; do
+          if ! grep -q "$required" <<< "$contents"; then
+            echo "ERROR: required license material '$required' missing from wheel (OCP#234 / issue #71)"
+            exit 1
+          fi
+        done
+        echo "=> OCCT license texts + OCP LICENSE/NOTICE + third-party notices present"
+
+
     - name: Upload vtk cadquery_ocp wheel
       if: inputs.use-vtk == 'vtk'
       uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a #v7.0.1
